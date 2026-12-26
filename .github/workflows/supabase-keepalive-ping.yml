@@ -1,0 +1,67 @@
+name: Keepalive Ping DB 1 (Tiap 2 Menit + Auto-Orchestrator IDX)
+
+on:
+  schedule:
+    # Jaring pengaman darurat (Self-Chaining Relay 5 jam menjaga koneksi 24/7 tanpa celah)
+    - cron: '7,37 * * * *'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+  actions: write
+
+concurrency:
+  group: keepalive-db1-2m
+  cancel-in-progress: false
+
+jobs:
+  ping-db1-saham:
+    runs-on: ubuntu-latest
+    timeout-minutes: 330
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+        with:
+          repository: bisalahjadi/scanearly-core
+          ref: main
+          token: ${{ secrets.CORE_REPO_TOKEN }}
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+      - name: Ping DB 1 tiap 2 menit + Auto-Trigger IDX
+        env:
+          KEEPALIVE_TARGET: DB1
+          KEEPALIVE_SOURCE: github_scanearly_db1_2m
+          KEEPALIVE_INTERVAL_SECONDS: '120'
+          KEEPALIVE_LOOP_MINUTES: '300'
+          KEEPALIVE_SELF_CHAIN_WORKFLOW: supabase-keepalive-ping.yml
+          ORCHESTRATE_MODE: idx
+          ORCHESTRATE_WORKFLOW: earlyscan-parallel-session.yml
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          CORE_REPO_TOKEN: ${{ secrets.CORE_REPO_TOKEN }}
+          SUPABASE_URL: ${{ secrets.SUPABASE_URL }}
+          SUPABASE_SERVICE_ROLE_KEY: ${{ secrets.SUPABASE_SERVICE_ROLE_KEY }}
+          TELEGRAM_ENABLED: ${{ secrets.TELEGRAM_ENABLED }}
+          TELEGRAM_BOT_TOKEN: ${{ secrets.TELEGRAM_BOT_TOKEN }}
+          TELEGRAM_CHAT_ID: ${{ secrets.TELEGRAM_CHAT_ID }}
+          TELEGRAM_BOT_TOKEN2: ${{ secrets.TELEGRAM_BOT_TOKEN2 }}
+          TELEGRAM_NOTIFY_WAIT_CONFIRM: "true"
+          PAPER_AUTOBUY_ENABLED: "true"
+          PAPER_INITIAL_CAPITAL_IDR: "1000000000"
+          PAPER_ALLOCATION_PER_TRADE_IDR: "10000000"
+          PAPER_MAX_OPEN_POSITIONS: "100"
+          PAPER_SYMBOL_COOLDOWN_DAYS: "10"
+          IDX_MIN_PRICE_IDR: "100"
+          IDX_MAX_PRICE_IDR: "1000"
+          IDX_DEFAULT_LOT: "4"
+          MIN_DAILY_ADTV_IDR: "2000000000"
+        run: node scripts/keepalive-db.mjs
+      - name: Fallback Self-Chain Relay
+        if: always() && !cancelled()
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          CORE_TOKEN: ${{ secrets.CORE_REPO_TOKEN }}
+        run: |
+          if [ ! -f /tmp/keepalive_chained.flag ]; then
+            curl -sf -X POST               -H "Authorization: Bearer ${GH_TOKEN}"               -H "Accept: application/vnd.github+json"               "https://api.github.com/repos/${GITHUB_REPOSITORY}/actions/workflows/supabase-keepalive-ping.yml/dispatches"               -d '{"ref":"main"}' ||             curl -sf -X POST               -H "Authorization: Bearer ${CORE_TOKEN}"               -H "Accept: application/vnd.github+json"               "https://api.github.com/repos/${GITHUB_REPOSITORY}/actions/workflows/supabase-keepalive-ping.yml/dispatches"               -d '{"ref":"main"}' || true
+          fi

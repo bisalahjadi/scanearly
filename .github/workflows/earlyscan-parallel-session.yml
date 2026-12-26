@@ -1,0 +1,88 @@
+name: EarlyScan IDX Parallel Workers
+
+on:
+  schedule:
+    - cron: "30 1 * * 1-5"
+    - cron: "0 6 * * 1-4"
+    - cron: "30 6 * * 5"
+    - cron: "17,47 2-8 * * 1-5"
+  push:
+    branches:
+      - main
+  workflow_dispatch:
+
+concurrency:
+  group: earlyscan-idx-market-session
+  cancel-in-progress: ${{ github.event_name == 'push' || github.event_name == 'workflow_dispatch' }}
+
+permissions:
+  contents: read
+
+jobs:
+  workers:
+    runs-on: ubuntu-latest
+    timeout-minutes: 360
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+        with:
+          repository: bisalahjadi/scanearly-core
+          ref: main
+          token: ${{ secrets.CORE_REPO_TOKEN }}
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+          cache: "pip"
+          cache-dependency-path: "worker/requirements.txt"
+      - name: Install dependencies
+        working-directory: worker
+        run: |
+          python -m pip install --upgrade pip
+          pip install -r requirements.txt
+      - name: Run workers
+        working-directory: worker
+        run: python main.py --session --profile gh_priority
+        env:
+          WORKER_MODE: session
+          WORKER_PROFILE: "gh_priority"
+          WORKER_SCOPE_ID: "gh_priority"
+          WORKER_UNIVERSE_MODE: "include_only"
+          WORKER_SYMBOLS_FILE: "../data/worker1-priority-symbols.txt"
+          IGNORE_PRICE_BAND_FOR_INCLUDE: "false"
+          ENABLE_WORKER_1: "true"
+          ENABLE_WORKER_2: "true"
+          ENABLE_WORKER_3: "true"
+          WAIT_CONFIRM_INTERVAL_SECONDS: "30"
+          WAIT_CONFIRM_CONCURRENCY: "6"
+          WAIT_CONFIRM_MAX_GROUP_SIZE: "6"
+          WAIT_CONFIRM_RATE_LIMIT_COOLDOWN_SECONDS: "20"
+          SESSION_PREOPEN_WAIT_SECONDS: "2400"
+          SUPABASE_URL: ${{ secrets.SUPABASE_URL }}
+          SUPABASE_SERVICE_ROLE_KEY: ${{ secrets.SUPABASE_SERVICE_ROLE_KEY }}
+          TELEGRAM_ENABLED: ${{ secrets.TELEGRAM_ENABLED }}
+          TELEGRAM_BOT_TOKEN: ${{ secrets.TELEGRAM_BOT_TOKEN }}
+          TELEGRAM_CHAT_ID: ${{ secrets.TELEGRAM_CHAT_ID }}
+          TELEGRAM_BOT_TOKEN2: ${{ secrets.TELEGRAM_BOT_TOKEN2 }}
+          TELEGRAM_NOTIFY_WAIT_CONFIRM: "true"
+          PAPER_AUTOBUY_ENABLED: "true"
+          PAPER_INITIAL_CAPITAL_IDR: "1000000000"
+          PAPER_ALLOCATION_PER_TRADE_IDR: "10000000"
+          PAPER_MAX_OPEN_POSITIONS: "100"
+          PAPER_SYMBOL_COOLDOWN_DAYS: "10"
+          IDX_MIN_PRICE_IDR: "100"
+          IDX_MAX_PRICE_IDR: "1000"
+          IDX_DEFAULT_LOT: "4"
+          MIN_DAILY_ADTV_IDR: "2000000000"
+          ENTRY_CONFIRM_INTERVAL: "60m"
+          MAX_QUOTE_AGE_SECONDS: "900"
+          MAX_INTRADAY_LATENCY_SECONDS: "4500"
+          SCREENER_CYCLE_INTERVAL_SECONDS: "60"
+          BACKTEST_MONITOR_INTERVAL_SECONDS: "60"
+          SCREENER_BATCH_SIZE: "6"
+          SCREENER_CONCURRENCY: "6"
+          BACKTEST_BATCH_SIZE: "6"
+          BACKTEST_CONCURRENCY: "6"
+          MIN_60M_COMPLETENESS_PCT: "80"
+          CORRECTION_MINOR_BULDIV_MODE: "optional"
+          MINOR_DIVERGENCE_INTERVALS: "60m,30m,15m"
