@@ -1,0 +1,101 @@
+name: EarlyScan IDX Daily Swing (Post-Market Scan & Intraday Monitor)
+
+on:
+  # Cron schedule sengaja dihapus (median delay 2.86 jam, max 6.1 jam — CRITICAL #1).
+  # Workflow ini kini murni dipicu lewat workflow_dispatch dari auto-orchestrator
+  # di supabase-keepalive-ping.yml (cron */5, jitter median 2.4 menit).
+  workflow_dispatch:
+    inputs:
+      job_mode:
+        description: "Daily Swing Job Mode (AUTO, POSTMARKET_SCAN, INTRADAY_MONITOR)"
+        required: false
+        default: "AUTO"
+        type: choice
+        options:
+          - AUTO
+          - POSTMARKET_SCAN
+          - INTRADAY_MONITOR
+
+permissions:
+  contents: read
+
+jobs:
+  daily-swing-postmarket-scan:
+    name: Daily Swing — Post-Market Scanner (16:30 WIB)
+    if: >-
+      github.event_name == 'workflow_dispatch' && (inputs.job_mode == 'POSTMARKET_SCAN' || inputs.job_mode == 'AUTO')
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    concurrency:
+      group: daily-swing-postmarket-scan
+      cancel-in-progress: false
+    steps:
+      - name: Checkout scanearly-core (Private)
+        uses: actions/checkout@v4
+        with:
+          repository: bisalahjadi/scanearly-core
+          ref: main
+          token: ${{ secrets.CORE_REPO_TOKEN }}
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+          cache: "pip"
+          cache-dependency-path: "worker/requirements.txt"
+      - name: Install dependencies
+        run: |
+          python -m pip install --upgrade pip
+          pip install -r worker/requirements.txt
+      - name: Run Daily Swing Post-Market Scan
+        run: python -m worker.daily_swing scan --data-source=arjum --storage=supabase --telegram-mode=live
+        env:
+          SUPABASE_URL: ${{ secrets.SUPABASE_URL }}
+          SUPABASE_SERVICE_ROLE_KEY: ${{ secrets.SUPABASE_SERVICE_ROLE_KEY }}
+          TELEGRAM_ENABLED: ${{ secrets.TELEGRAM_ENABLED }}
+          TELEGRAM_BOT_TOKEN: ${{ secrets.TELEGRAM_BOT_TOKEN }}
+          TELEGRAM_CHAT_ID: ${{ secrets.TELEGRAM_CHAT_ID }}
+          TELEGRAM_ENABLED2: ${{ secrets.TELEGRAM_ENABLED2 }}
+          TELEGRAM_BOT_TOKEN2: ${{ secrets.TELEGRAM_BOT_TOKEN2 }}
+          TELEGRAM_CHAT_ID2: ${{ secrets.TELEGRAM_CHAT_ID2 }}
+          URL: ${{ secrets.URL }}
+          APIKEY: ${{ secrets.APIKEY }}
+
+  daily-swing-intraday-monitor:
+    name: Daily Swing — Intraday Monitor (09:00-15:49 WIB)
+    if: >-
+      github.event_name == 'workflow_dispatch' && (inputs.job_mode == 'INTRADAY_MONITOR' || inputs.job_mode == 'AUTO')
+    runs-on: ubuntu-latest
+    timeout-minutes: 210
+    concurrency:
+      group: daily-swing-intraday-monitor
+      cancel-in-progress: false
+    steps:
+      - name: Checkout scanearly-core (Private)
+        uses: actions/checkout@v4
+        with:
+          repository: bisalahjadi/scanearly-core
+          ref: main
+          token: ${{ secrets.CORE_REPO_TOKEN }}
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+          cache: "pip"
+          cache-dependency-path: "worker/requirements.txt"
+      - name: Install dependencies
+        run: |
+          python -m pip install --upgrade pip
+          pip install -r worker/requirements.txt
+      - name: Run Daily Swing Intraday Monitor (Precision WIB Gate + Fast-Exit)
+        run: python -m worker.daily_swing monitor --data-source=arjum --storage=supabase --telegram-mode=live --loop --poll-interval-sec=180
+        env:
+          SUPABASE_URL: ${{ secrets.SUPABASE_URL }}
+          SUPABASE_SERVICE_ROLE_KEY: ${{ secrets.SUPABASE_SERVICE_ROLE_KEY }}
+          TELEGRAM_ENABLED: ${{ secrets.TELEGRAM_ENABLED }}
+          TELEGRAM_BOT_TOKEN: ${{ secrets.TELEGRAM_BOT_TOKEN }}
+          TELEGRAM_CHAT_ID: ${{ secrets.TELEGRAM_CHAT_ID }}
+          TELEGRAM_ENABLED2: ${{ secrets.TELEGRAM_ENABLED2 }}
+          TELEGRAM_BOT_TOKEN2: ${{ secrets.TELEGRAM_BOT_TOKEN2 }}
+          TELEGRAM_CHAT_ID2: ${{ secrets.TELEGRAM_CHAT_ID2 }}
+          URL: ${{ secrets.URL }}
+          APIKEY: ${{ secrets.APIKEY }}

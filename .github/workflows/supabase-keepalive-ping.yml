@@ -1,0 +1,224 @@
+name: Keepalive Ping DB 1 (5m 24/7) + IDX Daily Swing Auto-Orchestrator
+
+on:
+  schedule:
+    # Official stable GitHub Actions 5-minute cadence (24/7 anti-sleep + Daily Swing Auto-Orchestrator)
+    - cron: "*/5 * * * *"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+  actions: write
+
+concurrency:
+  group: keepalive-db1-5m
+  cancel-in-progress: false
+
+jobs:
+  keepalive-and-orchestrate:
+    name: Ping DB1_SAHAM & IDX Daily Swing Auto-Orchestrator
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - name: Sparse-checkout idx_holidays.csv & keepalive-db.mjs from scanearly-core
+        uses: actions/checkout@v4
+        with:
+          repository: bisalahjadi/scanearly-core
+          ref: main
+          token: ${{ secrets.CORE_REPO_TOKEN }}
+          sparse-checkout: |
+            data/idx_holidays.csv
+            scripts/keepalive-db.mjs
+          sparse-checkout-cone-mode: false
+
+      - name: Set up Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+
+      - name: Ping DB 1 (paper_account read-only keepalive)
+        env:
+          KEEPALIVE_TARGET: DB1
+          KEEPALIVE_SOURCE: github_scanearly_db1_5m
+          KEEPALIVE_INTERVAL_SECONDS: "0"
+          KEEPALIVE_LOOP_MINUTES: "0"
+          SUPABASE_URL: ${{ secrets.SUPABASE_URL }}
+          SUPABASE_SERVICE_ROLE_KEY: ${{ secrets.SUPABASE_SERVICE_ROLE_KEY }}
+        run: node scripts/keepalive-db.mjs
+
+      - name: IDX Daily Swing Auto-Orchestrator (Sesi 1, Sesi 2, & Post-Market 16:30 WIB)
+        env:
+          CORE_REPO_TOKEN: ${{ secrets.CORE_REPO_TOKEN }}
+          GITHUB_REPOSITORY: ${{ github.repository }}
+          TARGET_WORKFLOW: earlyscan-parallel-session.yml
+        run: |
+          node --input-type=module - <<'EOF'
+          import { existsSync, readFileSync } from 'node:fs';
+
+          const token = String(process.env.CORE_REPO_TOKEN || '').trim();
+          const repo = String(process.env.GITHUB_REPOSITORY || 'bisalahjadi/scanearly').trim();
+          const workflow = String(process.env.TARGET_WORKFLOW || 'earlyscan-parallel-session.yml').trim();
+
+          // Exact Asia/Jakarta (WIB) wall-clock parts
+          const now = new Date();
+          const fmt = new Intl.DateTimeFormat('en-CA', {
+            timeZone: 'Asia/Jakarta',
+            year: 'numeric',
+            month: '2-digit',
+            day: '2-digit',
+            weekday: 'short',
+            hour: '2-digit',
+            minute: '2-digit',
+            hour12: false,
+          });
+          const parts = Object.fromEntries(fmt.formatToParts(now).map((p) => [p.type, p.value]));
+          const dateWib = `${parts.year}-${parts.month}-${parts.day}`;
+          const weekday = parts.weekday; // Mon, Tue, Wed, Thu, Fri, Sat, Sun
+          const hour = Number(parts.hour) % 24;
+          const minute = Number(parts.minute);
+          const totalMin = hour * 60 + minute;
+
+          console.log(`[ORCH] WIB=${dateWib} (${weekday}) ${String(hour).padStart(2, '0')}:${String(minute).padStart(2, '0')}`);
+
+          // 1. Skip weekend
+          if (weekday === 'Sat' || weekday === 'Sun') {
+            console.log('[ORCH] Weekend -> skip dispatch (0 runner minutes, 0 API quota).');
+            process.exit(0);
+          }
+
+          // 2. Skip BEI holiday from data/idx_holidays.csv
+          if (existsSync('data/idx_holidays.csv')) {
+            const lines = readFileSync('data/idx_holidays.csv', 'utf8').split(/\r?\n/);
+            for (const line of lines) {
+              const d = line.split(',')[0]?.trim();
+              if (d === dateWib) {
+                console.log(`[ORCH] BEI Holiday (${dateWib}) -> skip dispatch.`);
+                process.exit(0);
+              }
+            }
+          }
+
+          // 3. Determine active Daily Swing window (WIB):
+          //    - Sesi 1:      Mon-Thu 08:50-11:50 | Fri 08:50-11:20 -> INTRADAY_MONITOR
+          //    - Sesi 2:      Mon-Thu 13:20-15:40 | Fri 13:50-15:40 -> INTRADAY_MONITOR
+          //    - Post-Market: Mon-Fri 16:30-16:55                   -> POSTMARKET_SCAN
+          //    s1Start/s2Start dimajukan 5 menit lebih awal dari 08:55/13:25/13:55
+          //    agar meskipun keepalive jitter mencapai 4.8 menit, runner tetap selesai
+          //    boot sebelum 09:00:00 / 13:30:00 / 14:00:00 WIB (Fix #1).
+          const isFri = weekday === 'Fri';
+          const s1Start = 8 * 60 + 50;
+          const s1End = isFri ? (11 * 60 + 20) : (11 * 60 + 50);
+          const s2Start = isFri ? (13 * 60 + 50) : (13 * 60 + 20);
+          const s2End = 15 * 60 + 40;
+          const pmStart = 16 * 60 + 30;
+          const pmEnd = 16 * 60 + 55;
+
+          let windowTag = null;
+          let jobMode = null;
+          let windowStartMin = 0;
+
+          if (totalMin >= s1Start && totalMin <= s1End) {
+            windowTag = 'SESI_1';
+            jobMode = 'INTRADAY_MONITOR';
+            windowStartMin = s1Start - 10; // allow scheduled run triggered slightly earlier
+          } else if (totalMin >= s2Start && totalMin <= s2End) {
+            windowTag = 'SESI_2';
+            jobMode = 'INTRADAY_MONITOR';
+            windowStartMin = s2Start - 10;
+          } else if (totalMin >= pmStart && totalMin <= pmEnd) {
+            windowTag = 'POSTMARKET';
+            jobMode = 'POSTMARKET_SCAN';
+            windowStartMin = pmStart - 5;
+          }
+
+          if (!jobMode) {
+            console.log('[ORCH] Outside Daily Swing Sesi 1 / Sesi 2 / Post-Market window -> standby (0 dispatch).');
+            process.exit(0);
+          }
+
+          if (!token) {
+            console.error('[ORCH ERR] Missing CORE_REPO_TOKEN secret. Cannot check/dispatch workflow.');
+            process.exit(1);
+          }
+
+          const headers = {
+            Authorization: `Bearer ${token}`,
+            Accept: 'application/vnd.github+json',
+            'X-GitHub-Api-Version': '2022-11-28',
+            'Content-Type': 'application/json',
+          };
+
+          function runToWibDateAndMin(isoStr) {
+            if (!isoStr) return { date: '', totalMin: -1 };
+            const d = new Date(isoStr);
+            const p = Object.fromEntries(fmt.formatToParts(d).map((x) => [x.type, x.value]));
+            const hh = Number(p.hour) % 24;
+            const mm = Number(p.minute);
+            return { date: `${p.year}-${p.month}-${p.day}`, totalMin: hh * 60 + mm };
+          }
+
+          const runsUrl = `https://api.github.com/repos/${repo}/actions/workflows/${encodeURIComponent(workflow)}/runs?per_page=15`;
+          const runsRes = await fetch(runsUrl, { headers });
+          if (runsRes.status === 403) {
+            console.error(
+              `[ORCH 403] GitHub API returned 403 when querying workflow runs. ` +
+              `Pastikan PAT_GITHUB_gakbisakah (secret CORE_REPO_TOKEN) memiliki izin 'actions: write' / scope 'workflow'!`
+            );
+            process.exit(1);
+          }
+          if (!runsRes.ok) {
+            const txt = await runsRes.text().catch(() => '');
+            console.error(`[ORCH ERR] GET runs failed: HTTP ${runsRes.status} ${txt.slice(0, 200)}`);
+            process.exit(1);
+          }
+          const runsData = await runsRes.json();
+          const runs = Array.isArray(runsData.workflow_runs) ? runsData.workflow_runs : [];
+
+          const activeStatuses = new Set(['in_progress', 'queued', 'waiting', 'requested', 'pending']);
+          const activeCount = runs.filter((r) => activeStatuses.has(String(r.status || '').toLowerCase())).length;
+
+          const completedInWindow = runs.filter((r) => {
+            if (String(r.status || '').toLowerCase() !== 'completed') return false;
+            if (String(r.conclusion || '').toLowerCase() !== 'success') return false;
+            const w = runToWibDateAndMin(r.created_at);
+            return w.date === dateWib && w.totalMin >= windowStartMin;
+          }).length;
+
+          console.log(`[ORCH] Window=${windowTag} (${jobMode}) | active=${activeCount}, completed_in_window=${completedInWindow}`);
+
+          if (activeCount > 0) {
+            console.log('[ORCH] Daily Swing workflow already active/queued -> no duplicate dispatch.');
+            process.exit(0);
+          }
+          if (completedInWindow > 0) {
+            console.log('[ORCH] Daily Swing workflow already completed cleanly in this window -> no duplicate dispatch.');
+            process.exit(0);
+          }
+
+          const dispatchUrl = `https://api.github.com/repos/${repo}/actions/workflows/${encodeURIComponent(workflow)}/dispatches`;
+          const dRes = await fetch(dispatchUrl, {
+            method: 'POST',
+            headers,
+            body: JSON.stringify({
+              ref: 'main',
+              inputs: { job_mode: jobMode },
+            }),
+          });
+
+          if (dRes.status === 403) {
+            console.error(
+              `[ORCH 403] POST .../dispatches DITOLAK (HTTP 403). ` +
+              `Harap tambahkan izin 'actions: write' (Fine-grained PAT) atau scope 'workflow' (Classic PAT) pada PAT_GITHUB_gakbisakah (CORE_REPO_TOKEN)!`
+            );
+            process.exit(1);
+          }
+
+          if (dRes.status === 204 || dRes.ok) {
+            console.log(`[ORCH OK] Dispatched ${workflow} (job_mode=${jobMode}, window=${windowTag}) -> HTTP ${dRes.status}`);
+            process.exit(0);
+          }
+
+          const errTxt = await dRes.text().catch(() => '');
+          console.error(`[ORCH ERR] Failed to dispatch ${workflow}: HTTP ${dRes.status} ${errTxt.slice(0, 200)}`);
+          process.exit(1);
+          EOF
